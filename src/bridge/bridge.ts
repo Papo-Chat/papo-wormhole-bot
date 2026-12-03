@@ -76,13 +76,15 @@ import { copySignatures, signedFooter } from './signature.js';
 import {
 	discordHostedMedia,
 	discordMediaLinksInContent,
+	discordSpoilerMediaKeys,
 	firstDiscordLinkUrl,
 	firstDiscordPreviewWithMedia,
 	hasHyperlinkInContent,
 	firstPapoPreview,
 	mediaKey,
 	rawDiscordEmbeds,
-	stripDiscordMediaLinks
+	stripDiscordMediaLinks,
+	unwrapDiscordSpoilerMediaLinks
 } from './previews.js';
 import { EXTRA_CHUNK_BASE, type BridgeJob, type DeleteJob, type EditJob, type PinJob, type ReactionJob, type SourceRef, type ToDiscordMessageJob, type ToPapoMessageJob } from './jobs.js';
 import { createHash } from 'node:crypto';
@@ -1336,7 +1338,10 @@ export class Bridge {
 		// O crawler do backend examina content. Se o Discord trouxe somente o link-preview,
 		// copie a URL da página (não a URL proxy da imagem), sem reescrevê-la.
 		await this.warmPapoEmojis(m.content ?? '');
-		const translated = discordToPapoContent(m.content ?? '', this.resolvers(link));
+		const translated = discordToPapoContent(
+			bridgeFiles ? unwrapDiscordSpoilerMediaLinks(m.content ?? '') : (m.content ?? ''),
+			this.resolvers(link)
+		);
 		const crawlerText = !convertCustomEmbeds && gifSourceUrl
 			? withGifSourceUrl(translated, gifSourceUrl)
 			: injectNativePreviewUrl
@@ -1382,8 +1387,9 @@ export class Bridge {
 		// expira. Em embeds personalizados, os bytes do CDN também são enviados como arquivo, mas
 		// o attachment_name da thumbnail faz o backend armazenar a mídia dentro do embed.
 		const hosted = new Set(attachmentUrls.map(mediaKey).filter(Boolean) as string[]);
+		const spoilerMedia = discordSpoilerMediaKeys(m.content);
 		if (bridgeFiles && link.bridge_embeds && !convertCustomEmbeds) {
-			this.addDiscordMediaSources(m.id, discordHostedMedia(rawEmbeds), sources, hosted);
+			this.addDiscordMediaSources(m.id, discordHostedMedia(rawEmbeds), sources, hosted, spoilerMedia);
 		}
 		if (bridgeFiles) {
 			// link colado no texto: quem manda `https://cdn.discordapp.com/attachments/…` quer a
@@ -1392,7 +1398,8 @@ export class Bridge {
 				m.id,
 				discordMediaLinksInContent(m.content).map((url) => ({ url, mime: mimeFromUrl(url) })),
 				sources,
-				hosted
+				hosted,
+				spoilerMedia
 			);
 		}
 		// GIF de preview: o Papo re-encode a imagem do embed como thumbnail estática, então
@@ -1497,7 +1504,10 @@ export class Bridge {
 		const gifSourceUrl = gifSourceUrlIn(fresh.content ?? '', previewEmbeds);
 		const contentMode = maps.some((map) => Boolean(map.content_mode)) || Boolean(!convertCustomEmbeds && (gifSourceUrl || (link.bridge_embeds && (hasHyperlinkInContent(fresh.content ?? '') || injectNativePreviewUrl))));
 		await this.warmPapoEmojis(fresh.content ?? '');
-		const translated = discordToPapoContent(fresh.content ?? '', this.resolvers(link));
+		const translated = discordToPapoContent(
+			link.bridge_attachments ? unwrapDiscordSpoilerMediaLinks(fresh.content ?? '') : (fresh.content ?? ''),
+			this.resolvers(link)
+		);
 		const edited = !convertCustomEmbeds && gifSourceUrl
 			? withGifSourceUrl(translated, gifSourceUrl)
 			: injectNativePreviewUrl
@@ -1542,8 +1552,9 @@ export class Bridge {
 				.filter((attachment) => !previewMediaKey || mediaKey(attachment.url) !== previewMediaKey)
 				.map((attachment) => this.discordAttachmentSource(attachment));
 			const hosted = new Set(fresh.attachments.map((attachment) => mediaKey(attachment.url)).filter(Boolean) as string[]);
+			const spoilerMedia = discordSpoilerMediaKeys(fresh.content);
 			if (link.bridge_attachments && link.bridge_embeds && !convertCustomEmbeds) {
-				this.addDiscordMediaSources(fresh.id, discordHostedMedia(previewEmbeds), sources, hosted);
+				this.addDiscordMediaSources(fresh.id, discordHostedMedia(previewEmbeds), sources, hosted, spoilerMedia);
 			}
 			if (link.bridge_attachments) {
 				this.addDiscordMediaSources(
@@ -1553,7 +1564,8 @@ export class Bridge {
 						mime: mimeFromUrl(url)
 					})),
 					sources,
-					hosted
+					hosted,
+					spoilerMedia
 				);
 			}
 			if (previewImageSource) sources.unshift(previewImageSource);
@@ -1988,20 +2000,32 @@ export class Bridge {
 	 * com a mensagem original e o hotlink é bloqueado.
 	 * `seen` carrega os caminhos já cobertos por anexo do Discord — a mesma mídia servida por
 	 * outro host (`media.discordapp.net` no embed) não é baixada duas vezes.
+	 * O anexo é spoiler quando o link estava num `||spoiler||` (`spoilers`, por `mediaKey`) ou
+	 * quando o arquivo de origem já era spoiler (prefixo `SPOILER_`), como em
+	 * `discordAttachmentSource`.
 	 */
-	private addDiscordMediaSources(messageId: string, media: DiscordMedia[], sources: SourceRef[], seen: Set<string>): void {
+	private addDiscordMediaSources(
+		messageId: string,
+		media: DiscordMedia[],
+		sources: SourceRef[],
+		seen: Set<string>,
+		spoilers: ReadonlySet<string>
+	): void {
 		for (const m of media) {
 			const url = discordMediaSourceUrl(m);
 			const key = mediaKey(url);
 			if (!key || seen.has(key)) continue;
 			seen.add(key);
+			const name = this.discordMediaFileName(url);
+			const spoiler = spoilers.has(key) || isDiscordSpoilerName(name);
 			sources.push({
 				side: 'discord',
 				id: `${messageId}:media:${sources.length}`,
-				name: this.discordMediaFileName(url),
+				name: withoutDiscordSpoilerPrefix(name),
 				mime: m.mime || mimeFromUrl(url) || undefined,
 				sizeBytes: 0,
-				url
+				url,
+				...(spoiler ? { spoiler: true } : {})
 			});
 		}
 	}
@@ -2225,7 +2249,8 @@ export class Bridge {
 			(avatar ? 1 : 0) + this.filesForEmbedRefs(webhookMode ? previewEmbeds : (job.linkEmbeds ?? [])).length;
 		const plan = await prepareAttachments(this.sourcesToAttachments(job.sources), {
 			maxFileBytes: this.cfg.discord.maxFileBytes,
-			maxFilesPerMessage: Math.max(1, DISCORD_LIMITS.attachmentsPerMessage - reservedFiles)
+			maxFilesPerMessage: Math.max(1, DISCORD_LIMITS.attachmentsPerMessage - reservedFiles),
+			destName: discordFileName
 		});
 
 		const notes = [...job.notes, ...plan.notes];

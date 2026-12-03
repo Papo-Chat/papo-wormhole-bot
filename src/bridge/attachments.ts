@@ -38,6 +38,11 @@ export interface AttachmentLimits {
 	maxFileBytes: number;
 	maxFilesPerMessage: number;
 	partTargetBytes?: number;
+	/**
+	 * Nome que o arquivo ganha no envio ao destino (o Discord prefixa spoiler com `SPOILER_`).
+	 * Entra no comando de remontagem das partes, que precisa casar com os arquivos baixados.
+	 */
+	destName?: (file: { name: string; spoiler?: boolean }) => string;
 }
 
 export interface AttachmentPlan {
@@ -128,9 +133,10 @@ export async function prepareAttachments(
 			}
 			const parts = partition(tgz, partTarget, name);
 			for (const p of parts) flat.push({ name: p.name, data: p.data, mime: 'application/gzip', part: true, ...spoiler });
+			const partPrefix = limits.destName?.({ name: `${name}.part`, ...spoiler }) ?? `${name}.part`;
 			notes.push(
 				`📦 "${name}" (${formatBytes(data.length)}) particionado em ${parts.length} partes: ` +
-					`cat ${name}.part* > ${name}.tar.gz && tar xzf ${name}.tar.gz`
+					`cat ${partPrefix}* > ${name}.tar.gz && tar xzf ${name}.tar.gz`
 			);
 			continue;
 		}
@@ -174,6 +180,12 @@ export const isDiscordSpoilerName = (name: string): boolean => name.startsWith(D
 export const withoutDiscordSpoilerPrefix = (name: string): string =>
 	isDiscordSpoilerName(name) ? name.slice(DISCORD_SPOILER_PREFIX.length) || name : name;
 
-/** Nome do arquivo no envio ao Discord: spoiler ganha o prefixo, uma única vez. */
-export const discordFileName = (file: { name: string; spoiler?: boolean }): string =>
-	file.spoiler && !isDiscordSpoilerName(file.name) ? `${DISCORD_SPOILER_PREFIX}${file.name}` : file.name;
+/**
+ * Nome do arquivo no envio ao Discord, onde o prefixo `SPOILER_` é a própria marca de spoiler:
+ * ele segue a flag. Spoiler ganha o prefixo uma única vez; quem não é spoiler o perde, senão
+ * apareceria escondido no Discord e aberto no Papo.
+ */
+export function discordFileName(file: { name: string; spoiler?: boolean }): string {
+	if (!file.spoiler) return withoutDiscordSpoilerPrefix(file.name);
+	return isDiscordSpoilerName(file.name) ? file.name : `${DISCORD_SPOILER_PREFIX}${file.name}`;
+}

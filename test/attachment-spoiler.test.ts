@@ -12,6 +12,11 @@ import {
 	type SourceAttachment
 } from '../src/bridge/attachments.js';
 import { appendAttachments, PapoApi, type OutAttachment } from '../src/papo/api.js';
+import {
+	discordMediaLinksInContent,
+	discordSpoilerMediaKeys,
+	unwrapDiscordSpoilerMediaLinks
+} from '../src/bridge/previews.js';
 import { settleQueue } from './helpers/settle.js';
 import type { Config } from '../src/config.js';
 
@@ -78,6 +83,35 @@ describe('nome de spoiler no Discord', () => {
 		expect(discordFileName({ name: 'SPOILER_foto.png', spoiler: true })).toBe('SPOILER_foto.png');
 		expect(discordFileName({ name: 'foto.png' })).toBe('foto.png');
 	});
+
+	it('quem não é spoiler perde o prefixo no Discord, onde ele esconderia o arquivo', () => {
+		expect(discordFileName({ name: 'SPOILER_notas.txt' })).toBe('notas.txt');
+		expect(discordFileName({ name: 'SPOILER_notas.txt', spoiler: false })).toBe('notas.txt');
+	});
+});
+
+describe('link de arquivo do Discord dentro de spoiler', () => {
+	const url = 'https://cdn.discordapp.com/attachments/111/222/final.png';
+
+	it('o fecho do spoiler colado no link não entra na URL', () => {
+		expect(discordMediaLinksInContent(`||${url}||`)).toEqual([url]);
+	});
+
+	it('reconhece os links escritos dentro de ||spoiler||, fora de código', () => {
+		const aberta = url.replace('final', 'aberta');
+		const codigo = url.replace('final', 'codigo');
+		expect([...discordSpoilerMediaKeys(`||${url}|| e ${aberta} \`||${codigo}||\``)]).toEqual(['/attachments/111/222/final.png']);
+	});
+
+	it('tira as barras do spoiler que só tem links de arquivo', () => {
+		expect(unwrapDiscordSpoilerMediaLinks(`olha ||${url}|| e ||<${url}>||`)).toBe(`olha ${url} e <${url}>`);
+		// com texto junto o spoiler fica: o texto também estava escondido
+		expect(unwrapDiscordSpoilerMediaLinks(`||o final ${url}||`)).toBe(`||o final ${url}||`);
+		// link de fora do Discord não vira anexo, então o spoiler fica
+		expect(unwrapDiscordSpoilerMediaLinks('||https://example.com/x.png||')).toBe('||https://example.com/x.png||');
+		// código não é tocado
+		expect(unwrapDiscordSpoilerMediaLinks(`\`||${url}||\``)).toBe(`\`||${url}||\``);
+	});
 });
 
 describe('prepareAttachments com spoiler', () => {
@@ -113,6 +147,23 @@ describe('prepareAttachments com spoiler', () => {
 		expect(parts.length).toBeGreaterThan(1);
 		expect(parts.every((f) => f.spoiler)).toBe(true);
 		expect(files.find((f) => f.name === 'nota.txt')?.spoiler).toBeUndefined();
+	});
+
+	it('o comando de remontagem usa o nome que as partes têm no destino', async () => {
+		const data = randomBytes(3 * 1024 * 1024);
+		const limits = { maxFileBytes: 1024 * 1024, maxFilesPerMessage: 10, partTargetBytes: 900 * 1024 };
+		const sources = [source('dump.json', { data, mime: 'application/json', spoiler: true })];
+
+		// no Discord cada parte chega como `SPOILER_dump.json.partNNN`
+		const toDiscord = await prepareAttachments(sources, { ...limits, destName: discordFileName });
+		const names = toDiscord.groups.flat().map(discordFileName);
+		expect(names.length).toBeGreaterThan(1);
+		expect(names.every((n) => n.startsWith('SPOILER_dump.json.part'))).toBe(true);
+		expect(toDiscord.notes.join('\n')).toContain('cat SPOILER_dump.json.part* > dump.json.tar.gz');
+
+		// no Papo o spoiler é a flag e as partes mantêm o nome
+		const toPapo = await prepareAttachments(sources, limits);
+		expect(toPapo.notes.join('\n')).toContain('cat dump.json.part* > dump.json.tar.gz');
 	});
 });
 
@@ -169,8 +220,14 @@ interface DiscordSend {
 }
 
 interface PapoSend {
+	content?: string | null;
+	embeds?: { description?: string }[];
 	attachments?: OutAttachment[];
 }
+
+/** Texto que chegou ao Papo, no content e nos embeds. */
+const papoText = (send?: PapoSend): string =>
+	[send?.content ?? '', ...(send?.embeds ?? []).map((e) => e.description ?? '')].join('\n');
 
 const fixture = () => {
 	const db = openDb(':memory:');
@@ -213,7 +270,7 @@ const papoAttachment = (id: string, name: string, mime: string, spoiler?: boolea
 	...(spoiler === undefined ? {} : { spoiler })
 });
 
-const discordMessage = (attachments: { id: string; name: string; contentType?: string }[]) => ({
+const discordMessage = (attachments: { id: string; name: string; contentType?: string }[], content = 'olha isso') => ({
 	id: 'dm-1',
 	channelId: '111',
 	channel: { isThread: () => false },
@@ -225,7 +282,7 @@ const discordMessage = (attachments: { id: string; name: string; contentType?: s
 		displayAvatarURL: () => 'https://cdn.discordapp.com/avatars/user-1/hash.png'
 	},
 	member: { displayName: 'Jenga' },
-	content: 'olha isso',
+	content,
 	createdAt: new Date(),
 	attachments: attachments.map((a) => ({
 		id: a.id,
@@ -274,6 +331,23 @@ describe('spoiler de anexo Papo → Discord', () => {
 		// spoiler de texto atravessa como markdown do Discord no description do cartão
 		expect((discordSends[0]?.embeds?.[0] as { description?: string }).description).toContain('||escondido||');
 	});
+
+	it('nome com SPOILER_ sem a marca de spoiler perde o prefixo, senão o Discord esconderia o arquivo', async () => {
+		const { bridge, discordSends, settle } = fixture();
+
+		bridge.onPapoEvent({
+			type: 'message',
+			id: 'pm-1',
+			channel_id: 'chan-1',
+			author_id: PAPO_USER,
+			content: 'aberto',
+			created_at: '2026-10-09T18:09:00Z',
+			attachments: [papoAttachment('a1', 'SPOILER_aberta.txt', 'text/plain', false)]
+		} as never);
+		await settle();
+
+		expect(discordSends[0]?.files?.map((f) => f.name)).toEqual(['aberta.txt']);
+	});
 });
 
 describe('spoiler de anexo Discord → Papo', () => {
@@ -317,5 +391,37 @@ describe('spoiler de anexo Discord → Papo', () => {
 		expect(spoilerField(papoSends[0]?.attachments)).toEqual([1]);
 		expect(papoSends[1]?.attachments?.map((a) => a.name)).toEqual(['f10.png']);
 		expect(spoilerField(papoSends[1]?.attachments)).toEqual([0]);
+	});
+
+	/** Link assinado do CDN, válido até 2038: o download não passa pelo refresh de URL. */
+	const cdn = (name: string) => `https://cdn.discordapp.com/attachments/111/222/${name}?ex=7fffffff&is=1&hm=abc&`;
+
+	it('link de arquivo em ||spoiler|| ou com SPOILER_ no nome vira anexo spoiler', async () => {
+		const { bridge, papoSends, settle } = fixture();
+		globalThis.fetch = (async () => new Response(Buffer.from('arquivo'), { status: 200 })) as typeof fetch;
+
+		await bridge.onDiscordMessage(
+			discordMessage([], `o final: ||${cdn('final.png')}|| ${cdn('SPOILER_cena.png')} ${cdn('aberta.png')}`) as never
+		);
+		await settle();
+
+		expect(papoSends).toHaveLength(1);
+		expect(papoSends[0]?.attachments?.map((a) => a.name)).toEqual(['final.png', 'cena.png', 'aberta.png']);
+		expect(spoilerField(papoSends[0]?.attachments)).toEqual([0, 1]);
+		// o link saiu do texto e o spoiler foi para o anexo: não sobra rótulo vazio
+		expect(papoText(papoSends[0])).toContain('o final:');
+		expect(papoText(papoSends[0])).not.toContain('spoiler:');
+	});
+
+	it('spoiler com texto junto do link mantém o rótulo para o texto', async () => {
+		const { bridge, papoSends, settle } = fixture();
+		globalThis.fetch = (async () => new Response(Buffer.from('arquivo'), { status: 200 })) as typeof fetch;
+
+		await bridge.onDiscordMessage(discordMessage([], `||ele morre ${cdn('final.png')}||`) as never);
+		await settle();
+
+		expect(papoSends[0]?.attachments?.map((a) => a.name)).toEqual(['final.png']);
+		expect(spoilerField(papoSends[0]?.attachments)).toEqual([0]);
+		expect(papoText(papoSends[0])).toContain('**spoiler:** ele morre');
 	});
 });
