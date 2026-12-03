@@ -5,7 +5,7 @@ import type { Config } from '../config.js';
 import { scoped } from '../logger.js';
 import type { ChannelLink, MessageMapRow, Store } from '../db/store.js';
 import { Outbox, type OutboxRow } from '../db/outbox.js';
-import { PapoApi, type SendMessageInput } from '../papo/api.js';
+import { PapoApi, type OutAttachment, type SendMessageInput } from '../papo/api.js';
 import { PapoApiError } from '../papo/types.js';
 import { PapoWs } from '../papo/ws.js';
 import { handlePapoCommand } from '../commands/papo-commands.js';
@@ -57,9 +57,12 @@ import {
 	type PreviewMedia
 } from './embeds.js';
 import {
+	discordFileName,
+	isDiscordSpoilerName,
 	prepareAttachments,
 	sanitizeName,
 	SourceGoneError,
+	withoutDiscordSpoilerPrefix,
 	type PreparedAttachment,
 	type SourceAttachment
 } from './attachments.js';
@@ -134,6 +137,17 @@ const MENTION_LOOKUP_LIMIT = 10;
 function shouldConvertCustomDiscordEmbeds(message: { content?: string | null; webhookId?: string | null; author?: { bot?: boolean } | null }): boolean {
 	return Boolean(message.author?.bot || message.webhookId) && !hasHyperlinkInContent(message.content);
 }
+
+/**
+ * Arquivo preparado → anexo do envio ao Papo. A flag de spoiler segue cada arquivo, e os índices
+ * de `spoiler_attachments` saem da ordem do grupo que vai no multipart (`appendAttachments`).
+ */
+const papoAttachment = (f: PreparedAttachment): OutAttachment => ({
+	name: f.name,
+	data: f.data,
+	mime: f.mime,
+	...(f.spoiler ? { spoiler: true } : {})
+});
 
 function isDiscordCdnHostUrl(rawUrl?: string | null): boolean {
 	if (!rawUrl) return false;
@@ -523,8 +537,27 @@ export class Bridge {
 			mime: a.mime_type,
 			sizeBytes: a.size_bytes,
 			url: `${this.cfg.papo.baseUrl}/attachments/${a.id}`,
-			moderationStatus: a.moderation_status
+			moderationStatus: a.moderation_status,
+			...(a.spoiler ? { spoiler: true } : {})
 		}));
+	}
+
+	/**
+	 * Anexo do Discord como origem. Spoiler no Discord é o prefixo `SPOILER_` no nome; no Papo
+	 * é uma flag do anexo, então o prefixo vira a flag e sai do nome.
+	 */
+	private discordAttachmentSource(a: { id: string; name?: string | null; contentType?: string | null; size: number; url: string }): SourceRef {
+		const name = a.name ?? 'arquivo';
+		const spoiler = isDiscordSpoilerName(name);
+		return {
+			side: 'discord',
+			id: a.id,
+			name: spoiler ? withoutDiscordSpoilerPrefix(name) : name,
+			mime: a.contentType ?? undefined,
+			sizeBytes: a.size,
+			url: a.url,
+			...(spoiler ? { spoiler: true } : {})
+		};
 	}
 
 	/**
@@ -1312,16 +1345,7 @@ export class Bridge {
 		// Os links do CDN do Discord continuam passando pelo pipeline de anexos existente.
 		const content = bridgeFiles ? stripDiscordMediaLinks(crawlerText) : crawlerText;
 		const chunks = chunkText(content, PAPO_EMBED_CHUNK_CHARS);
-		const sources: SourceRef[] = bridgeFiles
-			? m.attachments.map((a) => ({
-					side: 'discord',
-					id: a.id,
-					name: a.name ?? 'arquivo',
-					mime: a.contentType ?? undefined,
-					sizeBytes: a.size,
-					url: a.url
-				}))
-			: [];
+		const sources: SourceRef[] = bridgeFiles ? m.attachments.map((a) => this.discordAttachmentSource(a)) : [];
 		const attachmentUrls = m.attachments.map((a) => a.url);
 		// só o primeiro preview compatível: o cartão da ponte já ocupa um embed, e a URL que
 		// já sai como anexo não precisa de um segundo embed igual
@@ -1516,14 +1540,7 @@ export class Bridge {
 			const previewMediaKey = mediaKey(previewImageSource?.url);
 			const sources: SourceRef[] = (link.bridge_attachments ? [...fresh.attachments.values()] : [])
 				.filter((attachment) => !previewMediaKey || mediaKey(attachment.url) !== previewMediaKey)
-				.map((attachment) => ({
-					side: 'discord',
-				id: attachment.id,
-				name: attachment.name ?? 'arquivo',
-				mime: attachment.contentType ?? undefined,
-				sizeBytes: attachment.size,
-				url: attachment.url
-			}));
+				.map((attachment) => this.discordAttachmentSource(attachment));
 			const hosted = new Set(fresh.attachments.map((attachment) => mediaKey(attachment.url)).filter(Boolean) as string[]);
 			if (link.bridge_attachments && link.bridge_embeds && !convertCustomEmbeds) {
 				this.addDiscordMediaSources(fresh.id, discordHostedMedia(previewEmbeds), sources, hosted);
@@ -1830,6 +1847,7 @@ export class Bridge {
 			sizeBytes: s.sizeBytes,
 			directUrl: s.url,
 			moderationStatus: s.moderationStatus,
+			spoiler: s.spoiler,
 			download: async () => {
 				if (s.side === 'papo') return this.api.downloadAttachment(s.id);
 				return this.downloadDiscordFile(s);
@@ -2273,7 +2291,7 @@ export class Bridge {
 			...(webhookMode
 				? g === 0
 					? { contents: [webhookContent, clampText(description, DISCORD_LIMITS.contentMax)] }
-					: { files: files.map((f) => f.name) }
+					: { files: files.map((f) => discordFileName(f)) }
 				: {})
 		}));
 		const existing = uncertain ? await this.findDiscordCopies(job.discordChannelId, expectations, job.timestamp) : new Map<string, string>();
@@ -2294,7 +2312,9 @@ export class Bridge {
 				this.mapDiscordCopy(job, already, g, extra, description, built, footerBase, webhookMode, webhookPreviews, replyNote);
 				continue;
 			}
-			const files = groups[g]!.map((f) => ({ name: f.name, buffer: f.data }));
+			// spoiler vai como arquivo comum com o prefixo `SPOILER_`, nunca como imagem de embed:
+			// o Discord não esconde a imagem de um embed
+			const files = groups[g]!.map((f) => ({ name: discordFileName(f), buffer: f.data }));
 			let embeds: APIEmbed[] = [];
 			if (webhookMode) {
 				if (g === 0) {
@@ -2508,7 +2528,7 @@ export class Bridge {
 		let lastPapoId: string | undefined;
 
 		for (let g = 0; g < groups.length; g++) {
-			const attachments = groups[g]!.map((f) => ({ name: f.name, data: f.data, mime: f.mime }));
+			const attachments = groups[g]!.map(papoAttachment);
 			const extra = g > 0;
 
 			if (webhook && webhookMode) {
@@ -2588,7 +2608,7 @@ export class Bridge {
 		group: number,
 		extra: boolean,
 		lastPapoId: string | undefined,
-		options: { content?: string; embeds?: PapoEmbedInput[]; attachments: { name: string; data: Buffer; mime?: string }[] }
+		options: { content?: string; embeds?: PapoEmbedInput[]; attachments: OutAttachment[] }
 	): Promise<PapoMessage | null> {
 		const replyTo = extra ? lastPapoId : this.copyForDiscordMessage(job.replyRefDiscordId);
 		const externalMessageId = `discord:${job.discordMessageId}:${job.chunkIndex}:${group}`;
@@ -2828,7 +2848,7 @@ export class Bridge {
 
 		try {
 			for (let group = 0; group < groups.length; group++) {
-				const attachments = groups[group]!.map((file) => ({ name: file.name, data: file.data, mime: file.mime }));
+				const attachments = groups[group]!.map(papoAttachment);
 				let message: PapoMessage;
 				let embed: PapoEmbedInput | undefined;
 				if (group === 0 && !webhookMode) {

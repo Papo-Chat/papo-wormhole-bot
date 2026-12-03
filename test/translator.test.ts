@@ -109,6 +109,10 @@ describe('papoToDiscordContent', () => {
 	it('não confunde hora com shortcode', () => {
 		expect(papoToDiscordContent('reunião às 14:30 ok')).toBe('reunião às 14:30 ok');
 	});
+
+	it('mantém spoiler ||texto||: o Discord o esconde também no description do embed', () => {
+		expect(papoToDiscordContent('segredo ||escondido|| fim')).toBe('segredo ||escondido|| fim');
+	});
 });
 
 describe('formatDate', () => {

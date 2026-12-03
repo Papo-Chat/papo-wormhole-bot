@@ -43,6 +43,22 @@ export interface OutAttachment {
 	name: string;
 	data: Buffer;
 	mime?: string;
+	/** Vai em `spoiler_attachments`: o Papo esconde o anexo até quem lê pedir para ver. */
+	spoiler?: boolean;
+}
+
+/**
+ * Partes `attachments` do multipart, na ordem da lista, e `spoiler_attachments` com os índices
+ * (base zero, nessa mesma ordem) dos anexos spoiler. Sem spoiler o campo não vai: servidor
+ * antigo ignora campo desconhecido, mas não há por que mandá-lo vazio.
+ */
+export function appendAttachments(form: FormData, attachments: readonly OutAttachment[] = []): void {
+	const spoilers: number[] = [];
+	attachments.forEach((a, i) => {
+		form.append('attachments', new Blob([new Uint8Array(a.data)], { type: a.mime ?? 'application/octet-stream' }), a.name);
+		if (a.spoiler) spoilers.push(i);
+	});
+	if (spoilers.length) form.append('spoiler_attachments', JSON.stringify(spoilers));
 }
 
 export interface SendMessageInput {
@@ -371,9 +387,7 @@ export class PapoApi {
 		form.append('channel_id', input.channelId);
 		if (input.content != null) form.append('content', input.content);
 		if (input.replyTo) form.append('reply_to', input.replyTo);
-		for (const a of input.attachments ?? []) {
-			form.append('attachments', new Blob([new Uint8Array(a.data)], { type: a.mime ?? 'application/octet-stream' }), a.name);
-		}
+		appendAttachments(form, input.attachments);
 		if (input.embeds?.length) form.append('embeds', JSON.stringify(input.embeds));
 		return this.request<PapoMessage>('/messages', { method: 'POST', body: form });
 	}
@@ -431,9 +445,7 @@ export class PapoApi {
 		if (input.content != null) form.append('content', input.content);
 		if (input.replyTo) form.append('reply_to', input.replyTo);
 		if (input.externalMessageId) form.append('external_message_id', input.externalMessageId);
-		for (const a of input.attachments ?? []) {
-			form.append('attachments', new Blob([new Uint8Array(a.data)], { type: a.mime ?? 'application/octet-stream' }), a.name);
-		}
+		appendAttachments(form, input.attachments);
 		if (input.embeds?.length) form.append('embeds', JSON.stringify(input.embeds));
 		return this.webhookRequest<PapoMessage>(`/webhooks/${input.webhookId}/messages`, { method: 'POST', body: form }, input.token);
 	}

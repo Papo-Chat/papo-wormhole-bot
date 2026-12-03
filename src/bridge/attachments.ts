@@ -17,6 +17,8 @@ export interface SourceAttachment {
 	directUrl?: string;
 	thumbnailUrl?: string;
 	moderationStatus?: string;
+	/** Anexo marcado como spoiler na origem: fica escondido até quem lê pedir para ver. */
+	spoiler?: boolean;
 }
 
 export interface PreparedAttachment {
@@ -25,6 +27,11 @@ export interface PreparedAttachment {
 	mime?: string;
 	/** true quando o arquivo é uma parte de um arquivo maior. */
 	part?: boolean;
+	/**
+	 * Herdado do anexo de origem: a versão compactada e cada parte de um spoiler também são
+	 * spoiler, senão o conteúdo escondido apareceria aberto no destino.
+	 */
+	spoiler?: boolean;
 }
 
 export interface AttachmentLimits {
@@ -98,9 +105,10 @@ export async function prepareAttachments(
 			throw err;
 		}
 		const name = sanitizeName(a.name);
+		const spoiler = a.spoiler ? { spoiler: true } : {};
 
 		if (data.length <= limits.maxFileBytes) {
-			flat.push({ name, data, mime: a.mime ?? undefined });
+			flat.push({ name, data, mime: a.mime ?? undefined, ...spoiler });
 			continue;
 		}
 
@@ -108,18 +116,18 @@ export async function prepareAttachments(
 		if (isCompressibleMime(a.mime) || /\.(txt|md|csv|json|log|sql|ya?ml|xml)$/i.test(name)) {
 			const gz = gzip(data);
 			if (gz.length <= limits.maxFileBytes) {
-				flat.push({ name: `${name}.gz`, data: gz, mime: 'application/gzip' });
+				flat.push({ name: `${name}.gz`, data: gz, mime: 'application/gzip', ...spoiler });
 				notes.push(`📦 "${name}" compactado (${formatBytes(data.length)} → ${formatBytes(gz.length)}).`);
 				continue;
 			}
 			const tgz = tarGz([{ name, data }]);
 			if (tgz.length <= limits.maxFileBytes) {
-				flat.push({ name: `${name}.tar.gz`, data: tgz, mime: 'application/gzip' });
+				flat.push({ name: `${name}.tar.gz`, data: tgz, mime: 'application/gzip', ...spoiler });
 				notes.push(`📦 "${name}" empacotado em tar.gz (${formatBytes(tgz.length)}).`);
 				continue;
 			}
 			const parts = partition(tgz, partTarget, name);
-			for (const p of parts) flat.push({ name: p.name, data: p.data, mime: 'application/gzip', part: true });
+			for (const p of parts) flat.push({ name: p.name, data: p.data, mime: 'application/gzip', part: true, ...spoiler });
 			notes.push(
 				`📦 "${name}" (${formatBytes(data.length)}) particionado em ${parts.length} partes: ` +
 					`cat ${name}.part* > ${name}.tar.gz && tar xzf ${name}.tar.gz`
@@ -150,3 +158,22 @@ export async function prepareAttachments(
 /** Anexos que podem virar preview de imagem no embed. */
 export const firstImage = (files: PreparedAttachment[]): PreparedAttachment | undefined =>
 	files.find((f) => (f.mime ?? '').startsWith('image/'));
+
+/**
+ * O Discord não tem flag de spoiler no anexo: spoiler é o arquivo cujo nome começa com
+ * `SPOILER_` (é o que `Attachment#spoiler` da discord.js confere).
+ */
+export const DISCORD_SPOILER_PREFIX = 'SPOILER_';
+
+export const isDiscordSpoilerName = (name: string): boolean => name.startsWith(DISCORD_SPOILER_PREFIX);
+
+/**
+ * Nome do anexo Discord no Papo. O Papo carrega o spoiler numa flag do anexo, então o
+ * prefixo sai do nome: deixá-lo seria repetir no nome o que o Papo já mostra escondendo.
+ */
+export const withoutDiscordSpoilerPrefix = (name: string): string =>
+	isDiscordSpoilerName(name) ? name.slice(DISCORD_SPOILER_PREFIX.length) || name : name;
+
+/** Nome do arquivo no envio ao Discord: spoiler ganha o prefixo, uma única vez. */
+export const discordFileName = (file: { name: string; spoiler?: boolean }): string =>
+	file.spoiler && !isDiscordSpoilerName(file.name) ? `${DISCORD_SPOILER_PREFIX}${file.name}` : file.name;
