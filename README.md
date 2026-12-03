@@ -214,7 +214,15 @@ trabalho (commite ou `git stash` antes).
 
 ## Limites e escolhas documentadas
 
-- Spoiler `||texto||` do Discord vira `**spoiler:** texto` (o Papo não renderiza spoiler).
+- Spoiler `||texto||` do Discord vira `**spoiler:** texto` (o Papo não renderiza spoiler). No
+  sentido contrário o `||texto||` passa intacto e o Discord o esconde também no `description` do
+  embed.
+- Anexo spoiler continua spoiler nos dois sentidos. No Discord, spoiler é o arquivo com nome
+  `SPOILER_…`; no Papo, é a flag `spoiler` do anexo, enviada em `spoiler_attachments`. Do Discord
+  para o Papo o prefixo sai do nome (a flag já o representa); do Papo para o Discord o arquivo ganha
+  o prefixo e vai como anexo comum, nunca como imagem de embed, que o Discord não esconde. A versão
+  compactada e cada parte de um spoiler também são spoiler. Servidor Papo sem suporte a spoiler
+  ignora o campo e mostra o anexo aberto.
 - `__sublinhado__` do Discord vira `**negrito**` (o Papo não suporta sublinhado).
 - Timestamp relativo `<t:…>` do Discord vira data absoluta no Papo.
 - Arquivo que não cabe no destino e não é recomprimível (vídeo/imagem grande) vira aviso

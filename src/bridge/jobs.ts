@@ -13,6 +13,8 @@ export interface SourceRef {
 	/** URL direta (CDN do Discord) ou link público do Papo, para fallback. */
 	url?: string;
 	moderationStatus?: string;
+	/** Spoiler na origem (flag do Papo ou prefixo `SPOILER_` do Discord). */
+	spoiler?: boolean;
 }
 
 /** Arquivo já materializado no cache de mídia. */

@@ -266,6 +266,7 @@ Nitro 500 MB; boost L2 50 MB / L3 100 MB — usar o valor configurado, nunca ass
 | > 10 arquivos na mensagem | agrupar em blocos de 10 (limite Discord), mesma `chunk_total` |
 | `moderation_status = blocked` | **não** bridgear; registrar no audit log |
 | `moderation_status = sensitive` | bridgear com aviso explícito no embed (`⚠️ conteúdo sensível`) |
+| spoiler (`spoiler: true` no Papo, nome `SPOILER_…` no Discord) | reenviar como spoiler do outro lado: ao Papo sem o prefixo no nome e com o índice em `spoiler_attachments`; ao Discord com o prefixo (sem duplicá-lo) e como arquivo, nunca como `embed.image` (o Discord não esconde imagem de embed). `.gz`, `.tar.gz` e partes de um spoiler herdam a marca |
 | `pending` / `processing` | bridgear normalmente: o Papo também mostra e serve o arquivo durante a inferência (`GET /attachments/{id}` só recusa `blocked`, com 410). Se o veredito for `blocked`, o Papo apaga a mensagem inteira e o `message_delete` apaga a cópia do outro lado |
 
 **Mídia que o Discord hospeda** (`cdn.discordapp.com` / `media.discordapp.net` em `/attachments/…`,
@@ -755,7 +756,7 @@ Conferida em `papo-backend-infra` (`internal/handlers/webhooks.go`, `internal/se
 | `GET /webhooks` | ✅ | `{ webhooks: [...] }`, sem token: serve para reconciliar a posse na subida (linha cuja credencial morreu é descartada). Sem `manage_webhooks` falha — e nada é tocado |
 | `PATCH /webhooks/{id}` | ✅ | `display_name` ≤ 100 e `avatar` (base64 + `avatar_format`), ≤ 2 MB e ≤ 512 px. É onde nick e avatar ficam **fixos no webhook** |
 | `DELETE /webhooks/{id}` | ✅ | revoga a credencial: as cópias antigas continuam no canal, fora do alcance do bridge |
-| `POST /webhooks/{id}/messages` | ✅ | multipart, autenticado **só pelo Bearer do token** (sem cookie/JWT): `content`, `reply_to`, `attachments`, `embeds`, `external_message_id` |
+| `POST /webhooks/{id}/messages` | ✅ | multipart, autenticado **só pelo Bearer do token** (sem cookie/JWT): `content`, `reply_to`, `attachments`, `embeds`, `external_message_id` e `spoiler_attachments` (JSON com os índices, base zero, dos anexos spoiler; o mesmo campo vale em `POST /messages`). Backend sem suporte a spoiler ignora esse campo, como qualquer campo multipart desconhecido |
 | `PUT`/`DELETE /webhooks/{id}/messages/{message_id}` | ✅ | mesma credencial. O JWT do bot **não** alcança mensagem de webhook (`author_id` é NULL): `PUT /messages/{id}` devolve 403 |
 | `external_message_id` | ✅ | chave de idempotência do envio: re-tentar um job de resultado incerto devolve a cópia existente em vez de duplicá-la |
 | edição de mensagem de webhook | ✅ | `embeds` omitido preserva os embeds customizados, `[]` os substitui por nenhum, e `content` vazio **limpa** o texto — todo edit do bridge reenvia o content |

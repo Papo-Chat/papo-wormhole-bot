@@ -29,6 +29,8 @@ export interface PapoAttachment {
 	thumbnail_id?: string | null;
 	created_at?: string;
 	moderation_status?: 'pending' | 'processing' | 'clean' | 'sensitive' | 'blocked' | 'failed';
+	/** Anexo marcado como spoiler pelo autor. Ausente em servidor antigo (= false). */
+	spoiler?: boolean;
 }
 
 export interface PapoEmbedMedia {

@@ -47,7 +47,7 @@ interface WebhookSend {
 	token: string;
 	content?: string;
 	embeds?: { title?: string; url?: string }[];
-	attachments?: { name: string }[];
+	attachments?: { name: string; spoiler?: boolean }[];
 	replyTo?: string;
 	externalMessageId?: string;
 }
@@ -320,6 +320,26 @@ describe('cópia Discord → Papo pelo webhook do bridge', () => {
 		expect(map?.footer_base).toBeNull();
 		// a credencial que vai editar/apagar a cópia fica registrada nela
 		expect(map?.webhook_id).toBe('pw-1');
+	});
+
+	it('anexo spoiler do Discord sai pelo webhook como spoiler, sem o prefixo no nome', async () => {
+		const { bridge, webhookSends, settle } = fixture();
+
+		await bridge.onDiscordMessage(
+			discordMessage('dm-1', 'oi', {
+				attachments: [
+					{ id: 'a1', name: 'aberta.png', contentType: 'image/png', size: 12, url: 'https://cdn.example.com/a1/aberta.png' },
+					{ id: 'a2', name: 'SPOILER_foto.png', contentType: 'image/png', size: 12, url: 'https://cdn.example.com/a2/SPOILER_foto.png' }
+				]
+			}) as never
+		);
+		await settle();
+
+		expect(webhookSends).toHaveLength(1);
+		expect(webhookSends[0]?.attachments?.map((a) => [a.name, Boolean(a.spoiler)])).toEqual([
+			['aberta.png', false],
+			['foto.png', true]
+		]);
 	});
 
 	it('nick e avatar ficam fixos no webhook (não na mensagem)', async () => {

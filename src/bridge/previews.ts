@@ -161,10 +161,61 @@ export function discordMediaLinksInContent(content?: string | null): string[] {
 	const prose = content.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ');
 	const out: string[] = [];
 	for (const m of prose.matchAll(CONTENT_URL_RE)) {
-		const url = m[0]?.replace(/[.,;:!?]+$/, '');
+		// `|` final é o fecho de um `||spoiler||` colado no link, não parte dele
+		const url = m[0]?.replace(/[.,;:!?|]+$/, '');
 		if (url && isDiscordMediaUrl(url)) out.push(url);
 	}
 	return out;
+}
+
+/** Spoiler `||x||` do Discord: a mesma regra de `discordToPapoContent`. */
+const DISCORD_SPOILER_RE = /\|\|([\s\S]{1,2000}?)\|\|/g;
+
+/**
+ * Identidade (`mediaKey`) dos links de arquivo do Discord escritos dentro de `||spoiler||`. A
+ * mídia que o bridge re-hospeda a partir deles vai ao Papo como anexo spoiler.
+ */
+export function discordSpoilerMediaKeys(content?: string | null): Set<string> {
+	const keys = new Set<string>();
+	if (!content) return keys;
+	const prose = content.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ');
+	for (const spoiler of prose.matchAll(DISCORD_SPOILER_RE)) {
+		for (const url of discordMediaLinksInContent(spoiler[1])) {
+			const key = mediaKey(url);
+			if (key) keys.add(key);
+		}
+	}
+	return keys;
+}
+
+/**
+ * Tira as barras do `||spoiler||` que só contém links de arquivo do Discord. Esses links saem do
+ * texto (`stripDiscordMediaLinks`) e o spoiler segue na flag do anexo re-hospedado
+ * (`discordSpoilerMediaKeys`); com as barras, o tradutor deixaria um rótulo de spoiler vazio.
+ * Roda no texto do Discord, antes da tradução. Cerca de código não é tocada.
+ */
+export function unwrapDiscordSpoilerMediaLinks(content: string): string {
+	if (!content) return content;
+	return outsideCode(content, (prose) =>
+		prose.replace(DISCORD_SPOILER_RE, (raw, inner: string) =>
+			inner
+				.trim()
+				.split(/\s+/)
+				.every((word) => isDiscordMediaUrl(word.replace(/^<(.*)>$/, '$1')))
+				? inner
+				: raw
+		)
+	);
+}
+
+/** Aplica `fn` ao texto fora de cerca de código: o que está no código é o que a pessoa escreveu. */
+function outsideCode(content: string, fn: (prose: string) => string): string {
+	const code: string[] = [];
+	const guarded = content.replace(/```[\s\S]*?```|`[^`\n]*`/g, (block) => {
+		code.push(block);
+		return `\u0000${code.length - 1}\u0000`;
+	});
+	return fn(guarded).replace(/\u0000(\d+)\u0000/g, (_m, index: string) => code[Number(index)] ?? '');
 }
 
 const MARKDOWN_LINK_RE = /\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g;
@@ -178,23 +229,17 @@ const MARKDOWN_LINK_RE = /\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g;
  */
 export function stripDiscordMediaLinks(content: string): string {
 	if (!content) return content;
-	const code: string[] = [];
-	const guarded = content.replace(/```[\s\S]*?```|`[^`\n]*`/g, (block) => {
-		code.push(block);
-		return `\u0000${code.length - 1}\u0000`;
-	});
-	const withoutLinks = guarded
-		.replace(MARKDOWN_LINK_RE, (raw, label: string, url: string) => (isDiscordMediaUrl(url) ? label.trim() : raw))
-		.replace(CONTENT_URL_RE, (url) => (isDiscordMediaUrl(url) ? '' : url));
 	// limpeza antes de devolver o código: o que a pessoa escreveu dentro do cerca não é tocado,
 	// e a indentação de lista também não
-	const cleaned = withoutLinks
-		.replace(/<\s*>/g, '')
-		.replace(/(?<=\S)[ \t]{2,}/g, ' ')
-		.replace(/[ \t]+$/gm, '')
-		.replace(/\n{3,}/g, '\n\n');
-	const restored = cleaned.replace(/\u0000(\d+)\u0000/g, (_m, index: string) => code[Number(index)] ?? '');
-	return restored.trim();
+	return outsideCode(content, (prose) =>
+		prose
+			.replace(MARKDOWN_LINK_RE, (raw, label: string, url: string) => (isDiscordMediaUrl(url) ? label.trim() : raw))
+			.replace(CONTENT_URL_RE, (url) => (isDiscordMediaUrl(url) ? '' : url))
+			.replace(/<\s*>/g, '')
+			.replace(/(?<=\S)[ \t]{2,}/g, ' ')
+			.replace(/[ \t]+$/gm, '')
+			.replace(/\n{3,}/g, '\n\n')
+	).trim();
 }
 
 /**
