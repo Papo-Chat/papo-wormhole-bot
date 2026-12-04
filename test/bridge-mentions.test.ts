@@ -25,6 +25,7 @@ const cfg: Config = {
 		timezone: 'UTC',
 		emojiAutoImport: false,
 		propagateMentions: false,
+		propagateMentionsToDiscord: false,
 		maxAttempts: 5,
 		backoffBaseMs: 20,
 		backoffMaxMs: 60
@@ -38,7 +39,9 @@ const OTHER_PAPO_USER = '11111111-2222-4333-8444-555555555555';
 
 interface DiscordSend {
 	channelId: string;
+	content?: string;
 	embeds?: { description?: string }[];
+	pingUserIds?: string[];
 }
 
 interface FakeMentions {
@@ -49,6 +52,8 @@ interface FakeMentions {
 const fixture = (
 	opts: {
 		propagateMentions?: boolean;
+		/** o padrão do env para Papo → Discord (`WORMHOLE_PROPAGATE_MENTIONS_TO_DISCORD`) */
+		propagateMentionsToDiscord?: boolean;
 		profilesFail?: boolean;
 		/** usuários que `GET /users` devolveria (resolução por nome, item 28) */
 		papoUsers?: { id: string; username: string; nickname?: string }[];
@@ -95,7 +100,8 @@ const fixture = (
 				}
 			: {})
 	};
-	const bridge = new Bridge(cfg, store, outbox, api as never, {} as never, discord as never, {} as never);
+	const config = { ...cfg, bridge: { ...cfg.bridge, propagateMentionsToDiscord: opts.propagateMentionsToDiscord ?? false } };
+	const bridge = new Bridge(config, store, outbox, api as never, {} as never, discord as never, {} as never);
 	const link = store.upsertChannelLink({ papo_channel_id: 'chan-1', discord_channel_id: '111' });
 	if (opts.propagateMentions) store.setChannelLinkFlag(link.id, 'propagate_mentions', 1);
 	store.upsertPapoUser({ id: PAPO_USER, username: 'jenga', nickname: 'Jenga' });
@@ -197,6 +203,58 @@ describe('menção propaga pelo flag do link, não só pelo env global', () => {
 		await settle();
 
 		expect(descriptionOf(papoSent[0]?.embeds)).toContain('<@&999>');
+	});
+});
+
+describe('Papo → Discord pinga o mencionado por padrão (WORMHOLE_PROPAGATE_MENTIONS_TO_DISCORD)', () => {
+	it('sem o flag do link, a menção do Papo vira ping de quem está ligado no Discord', async () => {
+		const { bridge, sends, settle } = fixture({ propagateMentionsToDiscord: true });
+
+		bridge.onPapoEvent(papoMessage(`olá @mention(<@${PAPO_USER}>)`) as never);
+		await settle();
+
+		expect(sends[0]?.embeds?.[0]?.description).toContain(`<@${DISCORD_USER}>`);
+		// o cartão leva o texto no embed, que não pinga: a menção vai no content, liberada só para ele
+		expect(sends[0]?.content).toBe(`<@${DISCORD_USER}>`);
+		expect(sends[0]?.pingUserIds).toEqual([DISCORD_USER]);
+	});
+
+	it('@nome em texto puro no Papo pinga o membro do guild com esse nome', async () => {
+		const { bridge, sends, settle } = fixture({ propagateMentionsToDiscord: true, members: { ana: '206552277044035599' } });
+
+		bridge.onPapoEvent(papoMessage('oi @ana, tudo bem?') as never);
+		await settle();
+
+		expect(sends[0]?.pingUserIds).toEqual(['206552277044035599']);
+	});
+
+	it('<@id> digitado à mão no Papo não pinga ninguém', async () => {
+		const { bridge, sends, settle } = fixture({ propagateMentionsToDiscord: true });
+
+		bridge.onPapoEvent(papoMessage('olá <@206552277044035500>') as never);
+		await settle();
+
+		expect(sends[0]?.pingUserIds ?? []).toEqual([]);
+		expect(sends[0]?.content).toBeUndefined();
+	});
+
+	it('desligado no env e sem o flag do link, a menção vira rótulo e não pinga', async () => {
+		const { bridge, sends, settle } = fixture({ propagateMentionsToDiscord: false });
+
+		bridge.onPapoEvent(papoMessage(`olá @mention(<@${PAPO_USER}>)`) as never);
+		await settle();
+
+		expect(sends[0]?.embeds?.[0]?.description).not.toContain(`<@${DISCORD_USER}>`);
+		expect(sends[0]?.pingUserIds ?? []).toEqual([]);
+	});
+
+	it('não muda Discord → Papo: sem o flag do link o ping do Discord continua rótulo', async () => {
+		const { bridge, papoSent, settle } = fixture({ propagateMentionsToDiscord: true });
+
+		await bridge.onDiscordMessage(discordMessage(`olá <@${DISCORD_USER}>`) as never);
+		await settle();
+
+		expect(descriptionOf(papoSent[0]?.embeds)).not.toContain('@mention(');
 	});
 });
 

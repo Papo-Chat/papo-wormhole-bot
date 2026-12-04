@@ -34,6 +34,13 @@ export interface TranslateResolvers {
 	/** nome do emoji → nome canônico no Papo (quando existe). */
 	papoEmojiName?: (name: string) => string | undefined;
 	propagateMentions?: boolean;
+	/** Papo → Discord: propaga a menção como ping; ausente, vale `propagateMentions`. */
+	propagateMentionsToDiscord?: boolean;
+	/**
+	 * Papo → Discord: recebe o snowflake de cada menção que a tradução gerou. Só esses podem pingar
+	 * (`allowed_mentions.users`); um `<@id>` digitado à mão no Papo nunca pinga.
+	 */
+	pingDiscordUser?: (discordUserId: string) => void;
 	timezone?: string;
 }
 
@@ -150,25 +157,30 @@ export function discordToPapoContent(content: string, r: TranslateResolvers = {}
 export function papoToDiscordContent(content: string, r: TranslateResolvers = {}): string {
 	if (!content) return '';
 	let out = content;
+	const propagate = r.propagateMentionsToDiscord ?? r.propagateMentions;
+	const ping = (id: string): string => {
+		r.pingDiscordUser?.(id);
+		return `<@${id}>`;
+	};
 
 	// `@nome` em texto puro: com `mentions` ligado, tenta o usuário correspondente no
 	// Discord. Roda antes da menção canônica para não re-processar rótulos dela.
 	out = out.replace(PLAIN_MENTION_RE, (raw, name: string) => {
-		if (!r.propagateMentions) return raw;
+		if (!propagate) return raw;
 		const wanted = name.replace(/\.+$/, ''); // pontuação final não é parte do nome
 		if (!wanted || RESERVED_MENTION_WORDS.has(wanted.toLowerCase())) return raw;
 		const discordId = r.discordUserIdForName?.(wanted);
-		return discordId ? `<@${discordId}>${name.slice(wanted.length)}` : raw;
+		return discordId ? `${ping(discordId)}${name.slice(wanted.length)}` : raw;
 	});
 
 	out = out.replace(PAPO_MENTION_RE, (_raw, id: string) => {
-		if (r.propagateMentions) {
+		if (propagate) {
 			const discordId = r.discordUserIdForPapo?.(id);
-			if (discordId) return `<@${discordId}>`;
+			if (discordId) return ping(discordId);
 			// sem link de conta: o nome do usuário Papo pode casar com um membro do guild
 			const label = r.papoUserLabel?.(id);
 			const byName = label ? r.discordUserIdForName?.(label) : undefined;
-			if (byName) return `<@${byName}>`;
+			if (byName) return ping(byName);
 		}
 		// uuid do Papo não significa nada no Discord: rótulo do cache, senão `@usuário`
 		const label = r.papoUserLabel?.(id);

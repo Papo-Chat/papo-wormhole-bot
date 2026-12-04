@@ -14,6 +14,13 @@ describe('payload de envio (discord.js 14)', () => {
 		expect(buildSendPayload({ content: '<@123> oi' }).allowedMentions).toEqual({ parse: [] });
 	});
 
+	it('pinga só os usuários liberados, sem parse automático', () => {
+		expect(buildSendPayload({ content: '<@123> <@456> oi', pingUserIds: ['123', '123'] }).allowedMentions).toEqual({
+			parse: [],
+			users: ['123']
+		});
+	});
+
 	it('mapeia arquivos para AttachmentPayload', () => {
 		const payload = buildSendPayload({ files: [{ name: 'a.txt', buffer: Buffer.from('x') }] });
 		expect(payload.files).toEqual([{ attachment: expect.any(Buffer), name: 'a.txt' }]);

@@ -15,7 +15,7 @@ sentidos, preservando autoria (nome + avatar + data) e ordem de conversa.
 | Reações | reação nativa + contagem no `description` do embed | idem |
 | Edições / deleções | ✅ | ✅ |
 | Pins | ✅ | opcional |
-| Menções | texto simples (padrão) ou ping real (`propagate_mentions`) | idem |
+| Menções | texto simples (padrão) ou ping real (`propagate_mentions`) | ping real no Discord (padrão, `WORMHOLE_PROPAGATE_MENTIONS_TO_DISCORD`) |
 
 Limites que moldam o bridge: Papo aceita `content` de **8192** caracteres, 10 anexos de até
 100 MB; Discord aceita `content` de 2000, embeds somando no máximo 6000 caracteres e arquivos
@@ -100,8 +100,10 @@ Papo REST/WS ──► Bridge (tradução, chunking, embeds) ──► SQLite ou
   ordem da conversa; links diferentes avançam em paralelo.
 - **Anti-loop**: mensagens autoradas pelas próprias contas são descartadas e `message_map`
   tem índices únicos por `(message_id, chunk_index)`.
-- **Anti-ping**: todo envio ao Discord usa `allowed_mentions: { parse: [] }`; menções só
-  viram ping real quando `propagate_mentions` está ligado no canal-link.
+- **Anti-ping**: todo envio ao Discord usa `allowed_mentions: { parse: [] }`. A única exceção são
+  os usuários que a ponte converteu de uma menção do Papo (`allowed_mentions.users`), ligada por
+  padrão (`WORMHOLE_PROPAGATE_MENTIONS_TO_DISCORD`): `@everyone`/`@here`, roles e um `<@id>`
+  digitado à mão no Papo nunca pingam.
 - **Retenção**: falha transitória (429/5xx/timeout) volta para `pending` com backoff
   exponencial com jitter; falha permanente (400/403/404) vai para `dead` e pode ser
   reanimada com `/retry`.
@@ -240,13 +242,18 @@ trabalho (commite ou `git stash` antes).
   emoji do próprio app. Sem imagem para subir ou com a criação recusada, o registro aparece apenas
   como `:nome: 2` no resumo. Emoji do guild marcado `available: false` no Discord
   (69 no guild atual) também só aparece no resumo: o Discord recusa a reação com 10014.
-- Menção só vira menção real quando o canal-link tem `mentions` ligado (`/bridge-config …`).
-  Propagada, ela renderiza como chip clicável no card dos dois lados, mas não notifica: embed não
-  gera ping no Discord e o trigger de notificação do Papo lê apenas `content`.
+- Papo → Discord: a menção do Papo vira ping de quem está ligado no Discord por padrão
+  (`WORMHOLE_PROPAGATE_MENTIONS_TO_DISCORD=true`), pelo link de usuário ou pelo nome exato e único
+  no guild. No modo webhook a menção vai no `content`; no cartão, cujo texto está no embed (que não
+  pinga), as menções vão também no `content` da mensagem. Com a variável em `false`, vale o flag
+  do canal-link (`/bridge-config … mentions:true`).
+- Discord → Papo: a menção só vira menção real quando o canal-link tem `mentions` ligado ou
+  `WORMHOLE_PROPAGATE_MENTIONS=true`; no cartão ela não notifica, porque o trigger de notificação
+  do Papo lê apenas `content`.
 - Menção de quem não tem link de usuário vira nome (`@Ana`), não id: o bridge resolve o mencionado
   pelo payload do Discord (apelido do guild tem prioridade sobre o nome da conta) ou pelo batch de
   perfil do Papo. Sem como resolver, aparece `@usuário` — nunca o snowflake ou o uuid cru.
-- Com `mentions` ligado, `@nome` em texto puro (digitado sem autocomplete) também tenta resolver:
+- Com a menção propagada naquele sentido, `@nome` em texto puro (digitado sem autocomplete) também tenta resolver:
   username/nickname exato e único no outro lado vira menção real; nome ambíguo (nickname dividido)
   permanece texto. Do lado Discord a busca usa o cache de membros do guild (Server Members intent);
   do lado Papo, a lista de usuários do backend. E-mail/URL com `@` não são candidatos.

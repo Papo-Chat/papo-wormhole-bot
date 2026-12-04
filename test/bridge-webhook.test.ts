@@ -27,6 +27,7 @@ const cfg: Config = {
 		timezone: 'UTC',
 		emojiAutoImport: false,
 		propagateMentions: false,
+		propagateMentionsToDiscord: false,
 		maxAttempts: 5,
 		backoffBaseMs: 20,
 		backoffMaxMs: 60
@@ -48,6 +49,7 @@ interface WebhookIdentity {
 
 interface WebhookSend {
 	content?: string;
+	pingUserIds?: string[];
 	embeds?: { title?: string; url?: string; author?: { name?: string }; footer?: { text?: string } }[];
 	files?: { name: string }[];
 }
@@ -244,6 +246,19 @@ describe('envio via webhook do bridge', () => {
 		const map = store.findMapByDiscord('w-1')[0];
 		expect(map?.webhook_copy).toBe(1);
 		expect(map?.bridge_embed).toBeNull();
+	});
+
+	it('menção do Papo convertida pinga o mencionado pelo webhook', async () => {
+		const { bridge, enqueueJob, baseJob, webhookSends, settle } = fixture({ webhook: true });
+
+		enqueueJob(baseJob('pm-ping', { description: 'olá <@206552277044035584>', pingUserIds: ['206552277044035584', '999'] }));
+		await bridge.drain();
+		await settle();
+
+		const sent = webhookSends[0]!;
+		expect(sent.content).toBe('olá <@206552277044035584>');
+		// só quem está no texto desta parte; o id que não aparece nela não pinga
+		expect(sent.pingUserIds).toEqual(['206552277044035584']);
 	});
 
 	it('resumo de reações é anexado ao content (não há cartão)', async () => {

@@ -134,6 +134,8 @@ const replyNoteFor = (link?: string | null, author?: string | null): string => {
 
 /** Buscas no Discord por menção que o payload não trouxe, por mensagem. */
 const MENTION_LOOKUP_LIMIT = 10;
+/** Teto de `allowed_mentions.users` no Discord. */
+const MAX_PING_USERS = 100;
 
 /** Só converte embeds personalizados de bots/webhooks sem URL no conteúdo da mensagem. */
 function shouldConvertCustomDiscordEmbeds(message: { content?: string | null; webhookId?: string | null; author?: { bot?: boolean } | null }): boolean {
@@ -457,9 +459,21 @@ export class Bridge {
 		return this.cfg.bridge.propagateMentions || (link?.propagate_mentions ?? 0) === 1;
 	}
 
-	private resolvers(link?: ChannelLink): TranslateResolvers {
+	/**
+	 * Papo → Discord: a menção do Papo vira `<@id>` e pinga a pessoa no Discord. Ligado por padrão
+	 * (`WORMHOLE_PROPAGATE_MENTIONS_TO_DISCORD`): só pinga quem a tradução converteu de uma menção
+	 * (`allowed_mentions.users`), nunca `@everyone`/`@here`, role ou um `<@id>` digitado à mão.
+	 */
+	private propagatesMentionsToDiscord(link?: ChannelLink): boolean {
+		return this.cfg.bridge.propagateMentionsToDiscord || this.propagatesMentions(link);
+	}
+
+	/** [pings] recebe os usuários do Discord que a tradução Papo → Discord converteu de menções. */
+	private resolvers(link?: ChannelLink, pings?: Set<string>): TranslateResolvers {
 		return {
 			propagateMentions: this.propagatesMentions(link),
+			propagateMentionsToDiscord: this.propagatesMentionsToDiscord(link),
+			pingDiscordUser: pings ? (id) => void pings.add(id) : undefined,
 			timezone: this.cfg.bridge.timezone,
 			papoUserLabel: (id) => {
 				const u = this.store.getPapoUser(id);
@@ -604,10 +618,11 @@ export class Bridge {
 			? { userId: '', name: msg.external_author?.name || 'Webhook', username: msg.external_author?.name || 'Webhook' }
 			: await this.identity.author(msg.author_id);
 		await this.warmPapoMentions(msg.content ?? '');
-		if (this.propagatesMentions(link) && /@/.test(msg.content ?? '')) await this.discord.ensureMemberIndex?.();
+		if (this.propagatesMentionsToDiscord(link) && /@/.test(msg.content ?? '')) await this.discord.ensureMemberIndex?.();
 		const preview = await this.papoPreview(msg);
 		await this.warmDiscordEmojis(preview.text);
-		const translated = papoToDiscordContent(preview.text, this.resolvers(link));
+		const pings = new Set<string>();
+		const translated = papoToDiscordContent(preview.text, this.resolvers(link, pings));
 		const chunks = chunkText(translated, EMBED_CHUNK_CHARS);
 		const sources = link.bridge_attachments ? this.sourceRefs(msg) : [];
 		if (!chunks.length && !sources.length && !preview.embed) return;
@@ -632,7 +647,9 @@ export class Bridge {
 				notes: [],
 				sources: i === 0 ? sources : [],
 				linkEmbeds: i === 0 && preview.embed ? [preview.embed] : [],
-				replyRefPapoId: i === 0 ? (msg.reply_to ?? undefined) : undefined
+				replyRefPapoId: i === 0 ? (msg.reply_to ?? undefined) : undefined,
+				// cada parte pinga só quem ela menciona; o Discord aceita até 100 usuários
+				pingUserIds: [...pings].filter((id) => description.includes(`<@${id}>`)).slice(0, MAX_PING_USERS)
 			};
 			let embed = buildDiscordBridgeEmbed({
 				authorName: author.name,
@@ -740,7 +757,7 @@ export class Bridge {
 			return;
 		}
 		await this.warmPapoMentions(e.content ?? '');
-		if (this.propagatesMentions(link) && /@/.test(e.content ?? '')) await this.discord.ensureMemberIndex?.();
+		if (this.propagatesMentionsToDiscord(link) && /@/.test(e.content ?? '')) await this.discord.ensureMemberIndex?.();
 		const preview = await this.papoPreview(e);
 		await this.warmDiscordEmojis(preview.text);
 		const chunks = chunkText(papoToDiscordContent(preview.text, this.resolvers(link)), EMBED_CHUNK_CHARS);
@@ -2268,6 +2285,8 @@ export class Bridge {
 		// fim), embeds = só os previews que vieram do Papo. Sem cartão, sem rodapé, sem embed de
 		// continuação — a identidade e a data já são do próprio webhook/mensagem.
 		const webhookContent = this.webhookCopyContent(replyNote, description, summary, DISCORD_LIMITS.contentMax);
+		// só os usuários que a tradução converteu de menções do Papo e que continuam nesta parte
+		const pings = (job.pingUserIds ?? []).filter((id) => /^\d{1,20}$/.test(id) && description.includes(`<@${id}>`));
 		const webhookPreviews = webhookMode ? fitEmbedBudget(previewEmbeds, DISCORD_LIMITS.embedTotalChars) : [];
 
 		let footerBase = '';
@@ -2376,7 +2395,7 @@ export class Bridge {
 			const viaWebhook =
 				webhook && job.authorId
 					? await this.discord.sendAsWebhook?.(job.discordChannelId, job.authorId, {
-							...(g === 0 ? { content: webhookContent } : {}),
+							...(g === 0 ? { content: webhookContent, pingUserIds: pings } : {}),
 							embeds,
 							files
 						})
@@ -2390,7 +2409,9 @@ export class Bridge {
 				(await this.discord.send(job.discordChannelId, {
 					embeds,
 					files,
-					replyTo: extra ? lastDiscordId : replyTarget
+					replyTo: extra ? lastDiscordId : replyTarget,
+					// o texto do cartão está no embed, que não pinga: as menções vão no `content`
+					...(g === 0 && pings.length ? { content: pings.map((id) => `<@${id}>`).join(' '), pingUserIds: pings } : {})
 				}));
 			lastDiscordId = sent.id;
 			this.mapDiscordCopy(job, sent.id, g, extra, description, built, footerBase, webhookMode, webhookPreviews, replyNote);

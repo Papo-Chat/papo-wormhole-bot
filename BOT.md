@@ -129,7 +129,7 @@ Regra geral: **CommonMark é pass-through**; só reescrever sintaxe específica 
 | negrito/itálico/riscado/código/bloco/citação/listas | markdown | markdown | pass-through |
 | spoiler `||x||` | suporta | confirmar | pass-through; se Papo não renderiza, converter para `**spoiler:**` |
 | link `[t](u)` | suporta | suporta | pass-through |
-| menção de usuário | `<@id>` | `@mention(<@uuid>)` | **por padrão não propagar menção real**: renderizar `@nickname` em texto (evita ping em cascata e loops). Habilitável por canal-link (`/bridge-config … mentions:true`, que é lido pelo translator junto com `WORMHOLE_PROPAGATE_MENTIONS`). Propagada, a menção vira chip clicável no card dos dois lados — embed não gera notificação nem no Discord nem no Papo (o trigger de notificação do Papo lê só `content`) |
+| menção de usuário | `<@id>` | `@mention(<@uuid>)` | **Papo → Discord: pingar por padrão** (`WORMHOLE_PROPAGATE_MENTIONS_TO_DISCORD=true`): a menção vira `<@id>` (link de usuário ou nome único no guild) e só esses ids entram em `allowed_mentions.users`; no cartão, como embed não pinga, as menções vão também no `content`. **Discord → Papo: por padrão não propagar**: renderizar `@nickname` em texto (evita ping em cascata e loops). Habilitável por canal-link (`/bridge-config … mentions:true`, que é lido pelo translator junto com `WORMHOLE_PROPAGATE_MENTIONS`); no cartão do Papo a menção não notifica (o trigger de notificação do Papo lê só `content`) |
 | menção de canal | `<#id>` | sem sintaxe | substituir por `#nome` |
 | menção de role | `<@&id>` | sem sintaxe | substituir por nome da role |
 | `@everyone` / `@here` | ping real | exige `everyone_message` | neutralizado para `@\u200beveryone` (zero-width): a conta do bridge pode ter `everyone_message` e o texto atravessaria como ping em massa |
@@ -170,7 +170,7 @@ lado de uma cópia nossa são eco do que nós mesmos fizemos e são descartados 
 a reação nativa vai para a mensagem original — só o rodapé dela fica intocado (Discord 50005 e
 Papo 403 recusam edição de terceiros, e cada lado já mostra suas próprias reações).
 
-**Anti-ping**: no Discord enviar sempre `allowed_mentions: { parse: [] }`.
+**Anti-ping**: no Discord enviar sempre `allowed_mentions: { parse: [] }`, com `users` só para os ids que a ponte converteu de menções do Papo.
 
 ---
 
