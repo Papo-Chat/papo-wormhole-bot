@@ -99,18 +99,24 @@ export interface SendOptions {
 	content?: string;
 	files?: { name: string; buffer: Buffer }[];
 	replyTo?: string;
+	/** Usuários que esta mensagem pode pingar (`allowed_mentions.users`); o resto nunca pinga. */
+	pingUserIds?: string[];
 }
+
+/** O anti-ping do bridge: nada é interpretado como ping, fora os usuários de [pingUserIds]. */
+export const allowedMentionsFor = (pingUserIds?: string[]): { parse: readonly MessageMentionTypes[]; users?: string[] } =>
+	pingUserIds?.length ? { parse: [], users: [...new Set(pingUserIds)].slice(0, 100) } : { parse: [] };
 
 /**
  * Montagem do payload de `channel.send`. `reply` é a forma que o discord.js 14 lê
- * (`messageReference` no nível raiz é ignorado pela lib); `allowedMentions: { parse: [] }`
- * é o anti-ping do bridge.
+ * (`messageReference` no nível raiz é ignorado pela lib); `allowedMentions` é o anti-ping do
+ * bridge ([allowedMentionsFor]).
  */
 export const buildSendPayload = (
 	options: SendOptions
-): MessageCreateOptions & { allowedMentions: { parse: readonly MessageMentionTypes[] } } => {
-	const payload: MessageCreateOptions & { allowedMentions: { parse: readonly MessageMentionTypes[] } } = {
-		allowedMentions: { parse: [] }
+): MessageCreateOptions & { allowedMentions: { parse: readonly MessageMentionTypes[]; users?: string[] } } => {
+	const payload: MessageCreateOptions & { allowedMentions: { parse: readonly MessageMentionTypes[]; users?: string[] } } = {
+		allowedMentions: allowedMentionsFor(options.pingUserIds)
 	};
 	if (options.embeds?.length) payload.embeds = options.embeds;
 	if (options.content) payload.content = options.content;
@@ -627,6 +633,8 @@ export class DiscordBridge {
 			content?: string;
 			embeds?: APIEmbed[];
 			files?: { name: string; buffer: Buffer }[];
+			/** Usuários que a mensagem pode pingar; ver [allowedMentionsFor]. */
+			pingUserIds?: string[];
 		}
 	): Promise<Message | null> {
 		const hostId = this.webhookHostOf.get(channelId) ?? this.webhookHostId(channelId);
@@ -641,7 +649,7 @@ export class DiscordBridge {
 				...(options.embeds?.length ? { embeds: options.embeds } : {}),
 				...(options.files?.length ? { files: options.files.map((f) => new AttachmentBuilder(f.buffer, { name: f.name })) } : {}),
 				...(threadId ? { threadId } : {}),
-				allowedMentions: { parse: [] }
+				allowedMentions: allowedMentionsFor(options.pingUserIds)
 			});
 		} catch (err) {
 			// webhook morto (apagado por fora, sem permissão): nada foi entregue — descarta

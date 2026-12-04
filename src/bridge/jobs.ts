@@ -46,6 +46,11 @@ export interface ToDiscordMessageJob {
 	linkEmbeds?: DiscordEmbedPayload[];
 	/** Mensagem Papo respondida (origem); a cópia Discord é resolvida na execução do job. */
 	replyRefPapoId?: string;
+	/**
+	 * Usuários do Discord que esta parte pinga: só as menções do Papo que a tradução converteu
+	 * (`allowed_mentions.users`). Jobs antigos do outbox não têm, e não pingam ninguém.
+	 */
+	pingUserIds?: string[];
 }
 
 export interface ToPapoMessageJob {

@@ -52,6 +52,8 @@ const EnvSchema = z.object({
 	WORMHOLE_TIMEZONE: z.string().default('America/Sao_Paulo'),
 	WORMHOLE_EMOJI_AUTO_IMPORT: Bool.default(true),
 	WORMHOLE_PROPAGATE_MENTIONS: Bool.default(false),
+	/** Menção do Papo pinga a pessoa no Discord (link de usuário ou nome único no guild), mesmo sem o flag do link. */
+	WORMHOLE_PROPAGATE_MENTIONS_TO_DISCORD: Bool.default(true),
 	WORMHOLE_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(12),
 	WORMHOLE_BACKOFF_BASE_MS: z.coerce.number().int().min(100).default(1000),
 	WORMHOLE_BACKOFF_MAX_MS: z.coerce.number().int().min(1000).default(900_000),
@@ -87,6 +89,8 @@ export interface Config {
 		timezone: string;
 		emojiAutoImport: boolean;
 		propagateMentions: boolean;
+		/** Papo → Discord: menção vira ping por padrão; Discord → Papo segue `propagateMentions`/flag do link. */
+		propagateMentionsToDiscord: boolean;
 		maxAttempts: number;
 		backoffBaseMs: number;
 		backoffMaxMs: number;
@@ -136,6 +140,7 @@ export function loadConfig(): Config {
 			timezone: e.WORMHOLE_TIMEZONE,
 			emojiAutoImport: e.WORMHOLE_EMOJI_AUTO_IMPORT,
 			propagateMentions: e.WORMHOLE_PROPAGATE_MENTIONS,
+			propagateMentionsToDiscord: e.WORMHOLE_PROPAGATE_MENTIONS_TO_DISCORD,
 			maxAttempts: e.WORMHOLE_MAX_ATTEMPTS,
 			backoffBaseMs: e.WORMHOLE_BACKOFF_BASE_MS,
 			backoffMaxMs: e.WORMHOLE_BACKOFF_MAX_MS,

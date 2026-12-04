@@ -15,6 +15,7 @@ const cfg: Config = {
 		timezone: 'UTC',
 		emojiAutoImport: false,
 		propagateMentions: false,
+		propagateMentionsToDiscord: false,
 		maxAttempts: 10,
 		backoffBaseMs: 50,
 		backoffMaxMs: 100
