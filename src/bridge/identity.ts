@@ -11,6 +11,8 @@ export interface AuthorInfo {
 	username: string;
 	nickname?: string;
 	avatarSha?: string;
+	/** Remoção confirmada pelo perfil, não uma falha de download. */
+	avatarRemoved?: boolean;
 	/** URL absoluta do avatar (só existe quando há media server público). */
 	avatarUrl?: string;
 }
@@ -29,6 +31,7 @@ export function bridgeWebhookName(displayName: string, username: string): string
 
 /** Resolve e cachea autores do lado Papo (perfil + avatar). */
 export class PapoIdentity {
+	private readonly noAvatar = new Set<string>();
 	private readonly fetchedAt = new Map<string, number>();
 	private readonly inflight = new Map<string, Promise<void>>();
 	private static readonly TTL_MS = 10 * 60_000;   // perfil com avatar
@@ -50,6 +53,7 @@ export class PapoIdentity {
 			nickname: row.nickname ?? undefined,
 			name: authorLabel(row.nickname, row.username),
 			avatarSha: row.avatar_sha ?? undefined,
+			avatarRemoved: this.noAvatar.has(userId),
 			avatarUrl: row.avatar_sha ? this.media.urlFor(row.avatar_sha, this.publicBaseUrl) : undefined
 		};
 	}
@@ -73,7 +77,10 @@ export class PapoIdentity {
 		const at = this.fetchedAt.get(userId);
 		const ttl = hit?.avatarSha ? PapoIdentity.TTL_MS : PapoIdentity.RETRY_MS;
 		const fresh = hit !== undefined && at !== undefined && Date.now() - at < ttl;
-		if (!fresh) await this.refresh(userId);
+		if (!fresh) {
+			// Se avatar_update chegar durante a consulta, descarte o resultado e busque de novo.
+			do { await this.refresh(userId); } while (!this.fetchedAt.has(userId));
+		}
 		return this.cached(userId) ?? hit ?? { userId, username: 'usuário', name: 'usuário' };
 	}
 
@@ -93,9 +100,9 @@ export class PapoIdentity {
 		this.fetchedAt.set(userId, Date.now());
 		try {
 			const [profile] = await this.api.profilesBatch([userId]);
-			if (!profile) return;
+			if (!profile || !this.fetchedAt.has(userId)) return;
 
-			let sha: string | null = null;
+			let sha: string | null | undefined;
 			if (profile.avatar_blob) {
 				const buf = Buffer.from(profile.avatar_blob, 'base64');
 				const info = this.media.sniffImage(buf);
@@ -104,10 +111,13 @@ export class PapoIdentity {
 				} else {
 					// bytes que não são imagem reconhecida: manter o avatar anterior
 					logger.warn({ userId, head: buf.subarray(0, 12).toString('hex') }, 'avatar do Papo com formato não reconhecido');
-					sha = this.cached(userId)?.avatarSha ?? null;
+					// undefined preserva o SHA anterior e não significa remoção.
 				}
+			} else {
+				sha = null;
 			}
-			// sem avatar_blob no perfil: o usuário não tem avatar, e sha = null é o estado correto
+			if (sha === null) this.noAvatar.add(userId);
+			else if (sha !== undefined) this.noAvatar.delete(userId);
 
 			this.store.upsertPapoUser({
 				id: profile.id,

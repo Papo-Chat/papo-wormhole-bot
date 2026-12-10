@@ -642,6 +642,7 @@ export class Bridge {
 				authorId: author.userId,
 				authorName: author.name,
 				authorIconSha: author.avatarSha,
+				authorAvatarRemoved: author.avatarRemoved,
 				colorHex: link.color ?? undefined,
 				timestamp: msg.created_at,
 				notes: [],
@@ -1441,7 +1442,7 @@ export class Bridge {
 
 		if (!chunks.length && !sources.length && !linkEmbeds.length) return;
 		const total = Math.max(chunks.length, 1);
-		const avatarUrl = m.author.displayAvatarURL({ extension: 'png', size: 256 });
+		const avatarUrl = m.author.displayAvatarURL({ extension: m.author.avatar?.startsWith('a_') ? 'gif' : 'png', size: 256 });
 
 		for (let i = 0; i < total; i++) {
 			// sem texto mas com anexo/embed o card já mostra a mídia: não precisa de marcador
@@ -1459,7 +1460,7 @@ export class Bridge {
 				// identidade do autor Discord: é ela que fixa o webhook do bridge no Papo
 				authorId: m.author.id,
 				authorUsername: m.author.username,
-				authorAvatarHash: m.author.avatar ?? undefined,
+				authorAvatarHash: m.author.avatar,
 				authorAvatarUrl: avatarUrl,
 				content: chunkContent,
 				contentMode: Boolean(!convertCustomEmbeds && (gifSourceUrl || (link.bridge_embeds && (hasHyperlinkInContent(m.content ?? '') || injectNativePreviewUrl)))),
@@ -2160,7 +2161,7 @@ export class Bridge {
 			const info = buffer ? this.media.sniffImage(buffer) : null;
 			if (!buffer || !info) return undefined;
 			const { sha256 } = this.media.save(buffer, info.mime, 'discord-avatar');
-			const format = info.ext.toUpperCase();
+			const format = info.ext === 'jpg' ? 'JPEG' : info.ext.toUpperCase();
 			this.discordAvatars.set(userId, { hash, sha: sha256, buffer, format, at: Date.now() });
 			return { sha: sha256, buffer, format };
 		} catch (err) {
@@ -2241,6 +2242,7 @@ export class Bridge {
 					displayName: job.authorName,
 					username: this.store.getPapoUser(job.authorId)?.username ?? job.authorName,
 					avatarSha: job.authorIconSha,
+					avatarRemoved: job.authorAvatarRemoved,
 					avatarBuffer: job.authorIconSha ? this.media.readFor(job.authorIconSha) : undefined
 				})
 			: undefined;
@@ -2516,6 +2518,7 @@ export class Bridge {
 						displayName: job.authorName,
 						username: job.authorUsername ?? job.authorName,
 						avatarSha: avatar?.sha,
+						avatarRemoved: job.authorAvatarHash === null,
 						avatarBuffer: avatar?.buffer,
 						avatarFormat: avatar?.format
 					})

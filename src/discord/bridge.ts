@@ -26,6 +26,7 @@ import type { Store } from '../db/store.js';
 // nome do webhook do bridge: a mesma convenção nos dois lados da ponte
 export { bridgeWebhookName } from '../bridge/identity.js';
 import { bridgeWebhookName } from '../bridge/identity.js';
+import { avatarDataUri } from '../bridge/media.js';
 
 const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
 
@@ -387,25 +388,18 @@ export class DiscordBridge {
 	 */
 	async userWebhook(
 		channelId: string,
-		identity: { userId: string; displayName: string; username: string; avatarSha?: string; avatarBuffer?: Buffer }
+		identity: { userId: string; displayName: string; username: string; avatarSha?: string; avatarBuffer?: Buffer; avatarRemoved?: boolean }
 	): Promise<Webhook | null> {
 		const name = bridgeWebhookName(identity.displayName, identity.username);
 		const host = await this.webhookHostChannel(channelId);
 		if (!host) return null;
 		this.webhookHostOf.set(channelId, host.id);
 		const key = `${host.id}:${identity.userId}`;
-		const cached = this.webhooks.get(key);
-		if (cached) {
-			await this.applyWebhookIdentity(cached, name, identity);
-			return cached;
-		}
-
 		return this.withWebhookLock(host.id, async () => {
 			// Outra mensagem pode ter criado o webhook enquanto esta esperava o lock.
 			const resolved = this.webhooks.get(key);
 			if (resolved) {
-				await this.applyWebhookIdentity(resolved, name, identity);
-				return resolved;
+				return this.applyWebhookIdentity(resolved, name, identity);
 			}
 			const failedAt = this.webhookFailedAt.get(host.id);
 			if (failedAt && Date.now() - failedAt < DiscordBridge.WEBHOOK_RETRY_MS) return null;
@@ -416,7 +410,7 @@ export class DiscordBridge {
 				let webhook: Webhook | undefined = row ? hooks.find((w) => w.id === row.webhook_id) : undefined;
 				if (!webhook) webhook = hooks.find((w) => w.name === name && w.owner?.id === this.client.user?.id);
 				if (!webhook) {
-					webhook = (await this.createWebhookWithRotation(host, name, identity.avatarBuffer, hooks)) ?? undefined;
+					webhook = (await this.createWebhookWithRotation(host, name, undefined, hooks)) ?? undefined;
 					if (!webhook) {
 						this.webhookFailedAt.set(host.id, Date.now());
 						return null;
@@ -426,8 +420,7 @@ export class DiscordBridge {
 				this.webhooks.set(key, webhook);
 				this.webhookById.set(webhook.id, webhook);
 				this.rememberWebhook(webhook);
-				await this.applyWebhookIdentity(webhook, name, identity);
-				return webhook;
+				return await this.applyWebhookIdentity(webhook, name, identity);
 			} catch (err) {
 				this.log.debug({ err, channelId }, 'falha ao resolver o webhook do usuário');
 				return null;
@@ -495,7 +488,7 @@ export class DiscordBridge {
 
 		const create = () => host.createWebhook({
 			name,
-			...(avatarBuffer ? { avatar: avatarBuffer } : {}),
+			...(avatarBuffer ? { avatar: avatarDataUri(avatarBuffer) } : {}),
 			reason: 'papo bridge'
 		});
 		try {
@@ -554,21 +547,33 @@ export class DiscordBridge {
 	private async applyWebhookIdentity(
 		webhook: Webhook,
 		name: string,
-		identity: { userId: string; avatarSha?: string; avatarBuffer?: Buffer }
-	): Promise<void> {
+		identity: { userId: string; avatarSha?: string; avatarBuffer?: Buffer; avatarRemoved?: boolean }
+	): Promise<Webhook | null> {
 		this.rememberWebhook(webhook);
 		const row = this.opts.store?.getBridgeWebhookById(webhook.id);
-		const avatarChanged = identity.avatarBuffer !== undefined && (row?.avatar_sha ?? undefined) !== identity.avatarSha;
+		const data = identity.avatarBuffer ? avatarDataUri(identity.avatarBuffer) : undefined;
+		const avatarChanged = identity.avatarRemoved
+			? Boolean(row?.avatar_sha || webhook.avatar)
+			: data !== undefined && ((row?.avatar_sha ?? undefined) !== identity.avatarSha || webhook.avatar === null);
 		let appliedSha = row?.avatar_sha ?? null;
+		let appliedName = webhook.name;
+		let failedAvatar = false;
 		if (webhook.name !== name || avatarChanged) {
 			try {
-				await webhook.edit({
+				const edited = await webhook.edit({
 					name,
-					...(avatarChanged && identity.avatarBuffer ? { avatar: identity.avatarBuffer } : {})
+					...(avatarChanged ? { avatar: identity.avatarRemoved ? null : data } : {})
 				});
-				// o sha novo só é registrado como aplicado se o upload do avatar funcionou
-				if (avatarChanged) appliedSha = identity.avatarSha ?? null;
+				webhook = edited;
+				this.webhooks.set(`${webhook.channelId}:${identity.userId}`, webhook);
+				this.webhookById.set(webhook.id, webhook);
+				appliedName = name;
+				if (avatarChanged) {
+					failedAvatar = identity.avatarRemoved ? Boolean(webhook.avatar) : !webhook.avatar;
+					if (!failedAvatar) appliedSha = identity.avatarRemoved ? null : identity.avatarSha ?? null;
+				}
 			} catch (err) {
+				failedAvatar = avatarChanged;
 				this.log.debug({ err, webhookId: webhook.id }, 'falha ao atualizar a identidade do webhook');
 			}
 		}
@@ -576,9 +581,11 @@ export class DiscordBridge {
 			webhook_id: webhook.id,
 			channel_id: webhook.channelId,
 			papo_user_id: identity.userId,
-			name,
+			name: appliedName,
 			avatar_sha: appliedSha
 		});
+		// Se o Discord rejeitar o formato, use o cartão com os bytes originais.
+		return failedAvatar ? null : webhook;
 	}
 
 	/** Objeto `Webhook` (token) de um webhook nosso; busca no canal quando ainda não conhecido. */

@@ -19,6 +19,7 @@ export interface PapoWebhookIdentity {
 	displayName: string;
 	username: string;
 	avatarSha?: string;
+	avatarRemoved?: boolean;
 	avatarBuffer?: Buffer;
 	/** Formato declarado no upload (`PNG`, `JPEG`, `WEBP`, `GIF`). */
 	avatarFormat?: string;
@@ -136,15 +137,17 @@ export class PapoWebhooks {
 		if (!row) return;
 		const displayName = clampText(identity.displayName.trim() || identity.username, DISPLAY_NAME_MAX);
 		const nameChanged = row.name !== name || row.display_name !== displayName;
-		const avatarChanged = identity.avatarBuffer !== undefined && (row.avatar_sha ?? undefined) !== identity.avatarSha;
+		const avatarChanged = identity.avatarRemoved ? row.avatar_sha !== null : identity.avatarBuffer !== undefined && (row.avatar_sha ?? undefined) !== identity.avatarSha;
 		if (!nameChanged && !avatarChanged) return;
 
 		try {
 			await this.api.updateWebhookIdentity(ref.webhookId, {
 				...(nameChanged ? { displayName } : {}),
-				...(avatarChanged && identity.avatarBuffer
-					? { avatarBase64: identity.avatarBuffer.toString('base64'), avatarFormat: identity.avatarFormat ?? 'PNG' }
-					: {})
+				...(avatarChanged && identity.avatarRemoved
+					? { avatarBase64: '' }
+					: avatarChanged && identity.avatarBuffer
+						? { avatarBase64: identity.avatarBuffer.toString('base64'), avatarFormat: identity.avatarFormat ?? 'PNG' }
+						: {})
 			});
 			this.store.upsertPapoWebhook({
 				webhook_id: ref.webhookId,

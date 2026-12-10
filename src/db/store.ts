@@ -154,10 +154,10 @@ export class Store {
 				 ON CONFLICT(id) DO UPDATE SET
 				   username = excluded.username,
 				   nickname = COALESCE(excluded.nickname, users_papo.nickname),
-				   avatar_sha = COALESCE(excluded.avatar_sha, users_papo.avatar_sha),
+				   avatar_sha = CASE WHEN ? THEN excluded.avatar_sha ELSE users_papo.avatar_sha END,
 				   updated_at = datetime('now')`
 			)
-			.run(u.id, u.username, u.nickname ?? null, u.avatar_sha ?? null);
+			.run(u.id, u.username, u.nickname ?? null, u.avatar_sha ?? null, u.avatar_sha !== undefined ? 1 : 0);
 	}
 	getPapoUser(id: string): PapoUser | undefined {
 		return rows<PapoUser>(this.db.prepare('SELECT * FROM users_papo WHERE id = ?').all(id))[0];
