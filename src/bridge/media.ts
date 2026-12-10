@@ -43,38 +43,6 @@ export function sniffImage(buf: Buffer): ImgInfo | null {
 		buf.subarray(8, 12).toString('ascii') === 'WEBP')
 		return { ext: 'webp', mime: 'image/webp' };
 	return null;
-	}
-}
-
-/**
- * Servidor estático que expõe o cache de mídia.
- * Necessário porque o Discord exige `author.icon_url` como URL absoluta.
- */
-export function startMediaServer(store: MediaStore, port: number): Server {
-	const server = createServer((req, res) => {
-	const url = new URL(req.url ?? '/', 'http://localhost');
-	if (url.pathname === '/healthz') {
-		res.writeHead(200, { 'content-type': 'text/plain' }).end('OK');
-		return;
-	}
-	const m = /^\/media\/([0-9a-f]{64})\.([a-z0-9]+)$/.exec(url.pathname);
-	if (!m) {
-		res.writeHead(404).end();
-		return;
-	}
-	const sha = m[1]!;
-	const ext = m[2]!;
-	const path = store.pathFor(sha);
-	if (!path) {
-		res.writeHead(404).end();
-		return;
-	}
-	res.writeHead(200, {
-		'content-type': MIME_BY_EXT[ext] ?? 'application/octet-stream',
-		'cache-control': 'public, max-age=31536000, immutable',
-		'content-disposition': `inline; filename="${sha}.${ext}"`
-	});
-	createReadStream(path).pipe(res);
 }
 
 /** Preserva o MIME original, em vez do JPEG padrão de discord.js para Buffer. */
@@ -139,6 +107,38 @@ export class MediaStore {
 
 	sniffImage(buf: Buffer): ImgInfo | null {
 		return sniffImage(buf);
+	}
+}
+
+/**
+ * Servidor estático que expõe o cache de mídia.
+ * Necessário porque o Discord exige `author.icon_url` como URL absoluta.
+ */
+export function startMediaServer(store: MediaStore, port: number): Server {
+	const server = createServer((req, res) => {
+	const url = new URL(req.url ?? '/', 'http://localhost');
+	if (url.pathname === '/healthz') {
+		res.writeHead(200, { 'content-type': 'text/plain' }).end('OK');
+		return;
+	}
+	const m = /^\/media\/([0-9a-f]{64})\.([a-z0-9]+)$/.exec(url.pathname);
+	if (!m) {
+		res.writeHead(404).end();
+		return;
+	}
+	const sha = m[1]!;
+	const ext = m[2]!;
+	const path = store.pathFor(sha);
+	if (!path) {
+		res.writeHead(404).end();
+		return;
+	}
+	res.writeHead(200, {
+		'content-type': MIME_BY_EXT[ext] ?? 'application/octet-stream',
+		'cache-control': 'public, max-age=31536000, immutable',
+		'content-disposition': `inline; filename="${sha}.${ext}"`
+	});
+	createReadStream(path).pipe(res);
 	});
 	server.listen(port);
 	return server;
