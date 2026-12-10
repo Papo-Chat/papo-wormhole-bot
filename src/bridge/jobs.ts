@@ -38,6 +38,8 @@ export interface ToDiscordMessageJob {
 	authorId?: string;
 	authorName: string;
 	authorIconSha?: string;
+	/** Ausência confirmada; jobs antigos não limpam o webhook. */
+	authorAvatarRemoved?: boolean;
 	authorUrl?: string;
 	colorHex?: string;
 	timestamp: string;
@@ -70,7 +72,7 @@ export interface ToPapoMessageJob {
 	/** Username Discord (compõe o nome do webhook: `nickname (@username)`). */
 	authorUsername?: string;
 	/** Hash do avatar Discord; o download dos bytes acontece na execução do job. */
-	authorAvatarHash?: string;
+	authorAvatarHash?: string | null;
 	authorAvatarUrl?: string;
 	content: string;
 	/** Send source-provider URLs as Papo content so the backend crawler owns embeds. */
